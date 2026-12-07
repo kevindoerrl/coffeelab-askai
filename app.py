@@ -111,31 +111,61 @@ def is_safe_select(sql: str) -> bool:
     return True
 
 
+LIST_URL = "https://generativelanguage.googleapis.com/v1beta/models?pageSize=200"
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def available_models(key: str) -> list:
+    """Vraag bij Google op welke Flash-modellen deze sleutel mag gebruiken, nieuwste eerst."""
+    try:
+        r = requests.get(LIST_URL, headers={"x-goog-api-key": key}, timeout=20)
+        r.raise_for_status()
+    except Exception:
+        return []
+    names = []
+    for m in r.json().get("models", []):
+        name = m.get("name", "").replace("models/", "")
+        if "generateContent" not in m.get("supportedGenerationMethods", []):
+            continue
+        if "flash" not in name or any(x in name for x in ["image", "tts", "audio", "live", "embedding", "exp", "preview"]):
+            continue
+        names.append(name)
+
+    def version(n):
+        nums = re.findall(r"\d+(?:\.\d+)?", n)
+        return float(nums[0]) if nums else 0.0
+
+    # nieuwste versie eerst; gewone Flash voor Flash-Lite
+    return sorted(set(names), key=lambda n: (-version(n), "lite" in n, len(n)))
+
+
 def ask_gemini(prompt: str, want_json: bool = False) -> str:
     key = st.secrets.get("GEMINI_API_KEY", "")
     if not key:
         raise RuntimeError("Geen GEMINI_API_KEY gevonden in de Streamlit-secrets.")
     preferred = st.secrets.get("GEMINI_MODEL", "")
-    models = [preferred] + FALLBACK_MODELS if preferred else FALLBACK_MODELS
+    models = ([preferred] if preferred else []) + available_models(key)[:4] + FALLBACK_MODELS
+    models = list(dict.fromkeys(models))
     body = {"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"temperature": 0.1}}
     if want_json:
         body["generationConfig"]["responseMimeType"] = "application/json"
-    last_error = ""
+    errors = []
     for model in models:
+        r = None
         for attempt in range(2):
-            r = requests.post(API_URL.format(model=model), headers={"x-goog-api-key": key}, json=body, timeout=60)
+            r = requests.post(API_URL.format(model=model), headers={"x-goog-api-key": key}, json=body, timeout=90)
             if r.status_code == 200:
                 parts = r.json()["candidates"][0]["content"]["parts"]
                 st.session_state["model_used"] = model
-                return "".join(p.get("text", "") for p in parts)
-            last_error = f"{model}: {r.status_code} {r.text[:200]}"
+                return "".join(p.get("text", "") for p in parts if not p.get("thought"))
             if r.status_code == 429 and attempt == 0:
                 time.sleep(8)
                 continue
             break
-        if r.status_code in (401, 403):
+        errors.append(f"{model}: {r.status_code} {r.text[:160]}")
+        if r.status_code in (400, 401, 403) and "API key" in r.text:
             break
-    raise RuntimeError(f"Gemini gaf een fout. {last_error}")
+    raise RuntimeError("Gemini gaf een fout. " + " | ".join(errors))
 
 
 def parse_json(text: str) -> dict:
