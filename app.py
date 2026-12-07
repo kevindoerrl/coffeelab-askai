@@ -144,7 +144,8 @@ def ask_gemini(prompt: str, want_json: bool = False) -> str:
     if not key:
         raise RuntimeError("Geen GEMINI_API_KEY gevonden in de Streamlit-secrets.")
     preferred = st.secrets.get("GEMINI_MODEL", "")
-    models = ([preferred] if preferred else []) + available_models(key)[:4] + FALLBACK_MODELS
+    last_ok = st.session_state.get("model_used")
+    models = ([last_ok] if last_ok else []) + ([preferred] if preferred else []) + available_models(key)[:4] + FALLBACK_MODELS
     models = list(dict.fromkeys(models))
     body = {"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"temperature": 0.1}}
     if want_json:
@@ -158,8 +159,8 @@ def ask_gemini(prompt: str, want_json: bool = False) -> str:
                 parts = r.json()["candidates"][0]["content"]["parts"]
                 st.session_state["model_used"] = model
                 return "".join(p.get("text", "") for p in parts if not p.get("thought"))
-            if r.status_code == 429 and attempt == 0:
-                time.sleep(8)
+            if r.status_code == 429 and attempt == 0 and model == last_ok:
+                time.sleep(5)
                 continue
             break
         errors.append(f"{model}: {r.status_code} {r.text[:160]}")
