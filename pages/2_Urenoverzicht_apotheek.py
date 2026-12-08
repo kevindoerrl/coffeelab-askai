@@ -57,7 +57,8 @@ def modellen(key: str) -> list:
         g = re.findall(r"\d+(?:\.\d+)?", n)
         return float(g[0]) if g else 0.0
 
-    return sorted(set(namen), key=lambda n: (-versie(n), "lite" in n, len(n)))
+    # Voor deze eenvoudige omzettaak: snelle lite-modellen eerst, daarna de rest (nieuwste eerst)
+    return sorted(set(namen), key=lambda n: ("lite" not in n, -versie(n), len(n)))
 
 
 def vraag_gemini(prompt: str) -> str:
@@ -65,12 +66,16 @@ def vraag_gemini(prompt: str) -> str:
     if not key:
         raise RuntimeError("Geen GEMINI_API_KEY gevonden in de Streamlit-secrets.")
     laatst = st.session_state.get("uren_model")
-    kandidaten = list(dict.fromkeys(([laatst] if laatst else []) + modellen(key)[:4] + FALLBACK))
+    kandidaten = list(dict.fromkeys(([laatst] if laatst else []) + modellen(key)[:4] + FALLBACK))[:5]
     body = {"contents": [{"parts": [{"text": prompt}]}],
             "generationConfig": {"temperature": 0, "responseMimeType": "application/json"}}
     fouten = []
     for model in kandidaten:
-        r = requests.post(API_URL.format(model=model), headers={"x-goog-api-key": key}, json=body, timeout=120)
+        try:
+            r = requests.post(API_URL.format(model=model), headers={"x-goog-api-key": key}, json=body, timeout=60)
+        except requests.exceptions.RequestException:
+            fouten.append(f"{model}: time-out")
+            continue
         if r.status_code == 200:
             st.session_state["uren_model"] = model
             parts = r.json()["candidates"][0]["content"]["parts"]
